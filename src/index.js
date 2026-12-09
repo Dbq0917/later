@@ -1355,50 +1355,472 @@ later.date.prevRollover = function (d, value, constraint, period) {
 };
 
 later.parse = {};
+const CRON_NAMES = {
+  JAN: 1,
+  FEB: 2,
+  MAR: 3,
+  APR: 4,
+  MAY: 5,
+  JUN: 6,
+  JUL: 7,
+  AUG: 8,
+  SEP: 9,
+  OCT: 10,
+  NOV: 11,
+  DEC: 12,
+  SUN: 1,
+  MON: 2,
+  TUE: 3,
+  WED: 4,
+  THU: 5,
+  FRI: 6,
+  SAT: 7
+};
+const CRON_MONTH_VALUES = {
+  JAN: 1,
+  FEB: 2,
+  MAR: 3,
+  APR: 4,
+  MAY: 5,
+  JUN: 6,
+  JUL: 7,
+  AUG: 8,
+  SEP: 9,
+  OCT: 10,
+  NOV: 11,
+  DEC: 12
+};
+const CRON_DAY_VALUES = {
+  SUN: 1,
+  MON: 2,
+  TUE: 3,
+  WED: 4,
+  THU: 5,
+  FRI: 6,
+  SAT: 7
+};
+const CRON_MONTH_LABELS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December'
+];
+const CRON_REPLACEMENTS = {
+  '@YEARLY': '0 0 1 1 *',
+  '@ANNUALLY': '0 0 1 1 *',
+  '@MONTHLY': '0 0 1 * *',
+  '@WEEKLY': '0 0 * * 0',
+  '@DAILY': '0 0 * * *',
+  '@HOURLY': '0 * * * *'
+};
+const CRON_FIELDS = {
+  s: [0, 0, 59],
+  m: [1, 0, 59],
+  h: [2, 0, 23],
+  D: [3, 1, 31],
+  M: [4, 1, 12],
+  Y: [6, 1970, 2099],
+  d: [5, 1, 7, 1]
+};
+const CRON_FIELD_INFO = {
+  s: {
+    name: 'second',
+    range: '0-59',
+    min: 0,
+    max: 59
+  },
+  m: {
+    name: 'minute',
+    range: '0-59',
+    min: 0,
+    max: 59
+  },
+  h: {
+    name: 'hour',
+    range: '0-23',
+    min: 0,
+    max: 23
+  },
+  D: {
+    name: 'day of month',
+    range: '1-31',
+    min: 0,
+    max: 31,
+    allowLast: true,
+    allowWeekday: true
+  },
+  M: {
+    name: 'month',
+    range: '1-12',
+    min: 0,
+    max: 12,
+    names: CRON_MONTH_VALUES
+  },
+  d: {
+    name: 'day of week',
+    range: '0-7',
+    min: 0,
+    max: 7,
+    offset: 1,
+    internalMin: 1,
+    internalMax: 7,
+    names: CRON_DAY_VALUES,
+    allowLast: true,
+    allowHash: true
+  },
+  Y: {
+    name: 'year',
+    range: '1970-2099',
+    min: 1970,
+    max: 2099
+  }
+};
+function cronToInteger(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string' || value.length === 0) return null;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return null;
+  }
+
+  return Number(value);
+}
+function cronNumberSort(a, b) {
+  return a - b;
+}
+function cronError(message) {
+  const error = Object.create(Error.prototype);
+  error.name = 'Error';
+  error.message = message;
+  return error;
+}
 later.parse.cron = function (expr, hasSeconds) {
-  const NAMES = {
-    JAN: 1,
-    FEB: 2,
-    MAR: 3,
-    APR: 4,
-    MAY: 5,
-    JUN: 6,
-    JUL: 7,
-    AUG: 8,
-    SEP: 9,
-    OCT: 10,
-    NOV: 11,
-    DEC: 12,
-    SUN: 1,
-    MON: 2,
-    TUE: 3,
-    WED: 4,
-    THU: 5,
-    FRI: 6,
-    SAT: 7
-  };
-  const REPLACEMENTS = {
-    '* * * * * *': '0/1 * * * * *',
-    '@YEARLY': '0 0 1 1 *',
-    '@ANNUALLY': '0 0 1 1 *',
-    '@MONTHLY': '0 0 1 * *',
-    '@WEEKLY': '0 0 * * 0',
-    '@DAILY': '0 0 * * *',
-    '@HOURLY': '0 * * * *'
-  };
-  const FIELDS = {
-    s: [0, 0, 59],
-    m: [1, 0, 59],
-    h: [2, 0, 23],
-    D: [3, 1, 31],
-    M: [4, 1, 12],
-    Y: [6, 1970, 2099],
-    d: [5, 1, 7, 1]
-  };
+  const NAMES = CRON_NAMES;
+  const MONTH_LABELS = CRON_MONTH_LABELS;
+  const REPLACEMENTS = CRON_REPLACEMENTS;
+  const FIELDS = CRON_FIELDS;
+  const FIELD_INFO = CRON_FIELD_INFO;
+  if (typeof expr !== 'string') {
+    const error = new TypeError('Cron expression must be a string.');
+    error.code = 'ERR_INVALID_CRON';
+    throw error;
+  }
+
+  function fieldPosition(index) {
+    return hasSeconds ? index + 1 : index;
+  }
+
+  function fieldError(index, key, value, reason) {
+    const info = FIELD_INFO[key];
+    const position = fieldPosition(index);
+    const error = cronError(
+      `Invalid cron expression "${expr}": field ${position} (${info.name}) value "${value}" ${reason}`
+    );
+    error.code = 'ERR_INVALID_CRON';
+    error.expression = expr;
+    error.field = key;
+    error.fieldName = info.name;
+    error.fieldIndex = position - 1;
+    error.fieldNumber = position;
+    error.position = position;
+    error.value = value;
+    error.reason = reason;
+    throw error;
+  }
+
+  function countError(actual) {
+    const expected = hasSeconds ? '5, 6, or 7' : '5 or 6';
+    const error = cronError(
+      `Invalid cron expression "${expr}": field count is invalid, expected ${expected} fields but got ${actual}`
+    );
+    error.code = 'ERR_INVALID_CRON';
+    error.expression = expr;
+    error.fieldCount = actual;
+    error.reason = 'field count';
+    throw error;
+  }
+
+  function impossibleError(days, months, years) {
+    const dayPosition = fieldPosition(3);
+    const monthPosition = fieldPosition(4);
+    const dayText =
+      days.length === 1 ? `day ${days[0]}` : `days ${days.join(', ')}`;
+    const monthText = months.map((month) => MONTH_LABELS[month - 1]).join(', ');
+    let reason = `${dayText} can never occur in ${monthText}`;
+    if (
+      months.includes(2) &&
+      days.includes(29) &&
+      years &&
+      !years.some(isLeapYear)
+    ) {
+      reason += ' because none of the selected years is a leap year';
+    }
+
+    const error = cronError(
+      `Invalid cron expression "${expr}": field ${dayPosition} (day of month) and field ${monthPosition} (month) can never occur together, ${reason}`
+    );
+    error.code = 'ERR_INVALID_CRON';
+    error.expression = expr;
+    error.field = 'D';
+    error.fieldName = 'day of month';
+    error.fieldIndex = dayPosition - 1;
+    error.fieldNumber = dayPosition;
+    error.position = dayPosition;
+    error.value = days;
+    error.relatedField = 'M';
+    error.relatedFieldName = 'month';
+    error.relatedFieldIndex = monthPosition - 1;
+    error.relatedFieldNumber = monthPosition;
+    error.relatedValue = months;
+    error.reason = 'impossible combination';
+    throw error;
+  }
+
+  function isLeapYear(year) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  }
+
+  function validateValueToken(token, index, key, item) {
+    const info = FIELD_INFO[key];
+    const number = cronToInteger(token);
+    if (number !== null) {
+      if (key === 'D' && number === 0) return 0;
+      if (key === 'M' && number === 0) return 12;
+      if (number < info.min || number > info.max) {
+        fieldError(index, key, item, `is out of range ${info.range}`);
+      }
+
+      let internal = number;
+      if (info.offset) {
+        internal = number + info.offset;
+        internal = Math.min(internal, info.internalMax);
+        internal = Math.max(internal, info.internalMin);
+      }
+
+      return internal;
+    }
+
+    if (info.names && info.names[token]) {
+      return info.names[token];
+    }
+
+    fieldError(index, key, item, `is not a valid ${info.name} value`);
+  }
+
+  function validateRange(value, index, key, item) {
+    const dash = value.indexOf('-');
+    if (dash === -1) {
+      validateValueToken(value, index, key, item);
+      return;
+    }
+
+    if (value.indexOf('-', dash + 1) !== -1) {
+      fieldError(index, key, item, 'is not a valid range');
+    }
+
+    const start = value.slice(0, dash);
+    const end = value.slice(dash + 1);
+    if (!start || !end) {
+      fieldError(index, key, item, 'is not a valid range');
+    }
+
+    const startValue = validateValueToken(start, index, key, item);
+    const endValue = validateValueToken(end, index, key, item);
+    if (startValue > endValue) {
+      fieldError(
+        index,
+        key,
+        item,
+        'has a range start that is greater than its range end'
+      );
+    }
+  }
+
+  function isSpecialValue(value, key) {
+    const info = FIELD_INFO[key];
+    if (info.allowLast && value === 'L') return true;
+    if (info.allowWeekday && value.endsWith('W')) return true;
+    if (info.allowHash && value.includes('#')) return true;
+    return Boolean(info.allowLast && key === 'd' && value.endsWith('L'));
+  }
+
+  function validateSpecialValue(value, index, key) {
+    const info = FIELD_INFO[key];
+    if (value === 'L') {
+      if (info.allowLast) return;
+      fieldError(index, key, value, `does not support "L"`);
+    }
+
+    if (info.allowWeekday && value.endsWith('W')) {
+      const number = value.slice(0, -1);
+      const day = cronToInteger(number);
+      if (day === null) {
+        fieldError(index, key, value, 'is not a valid nearest-weekday value');
+      }
+
+      if (day < 1 || day > 31) {
+        fieldError(index, key, value, 'is out of range 1-31');
+      }
+
+      return;
+    }
+
+    if (info.allowHash && value.includes('#')) {
+      const parts = value.split('#');
+      if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        fieldError(index, key, value, 'is not a valid weekday instance');
+      }
+
+      validateValueToken(parts[0], index, key, value);
+      const instance = cronToInteger(parts[1]);
+      if (instance === null) {
+        fieldError(index, key, value, 'is not a valid weekday instance');
+      }
+
+      if (instance < 1 || instance > 5) {
+        fieldError(index, key, value, 'is out of range 1-5');
+      }
+
+      return;
+    }
+
+    if (info.allowLast && key === 'd' && value.endsWith('L')) {
+      const weekday = value.slice(0, -1);
+      if (!weekday) {
+        fieldError(index, key, value, 'is not a valid last-weekday value');
+      }
+
+      validateValueToken(weekday, index, key, value);
+      return;
+    }
+
+    fieldError(index, key, value, `does not support "${value}"`);
+  }
+
+  function validateItem(item, index, key) {
+    if (!item) {
+      fieldError(index, key, item, 'is empty');
+    }
+
+    if (item === '*') return;
+    if (item === '?') return;
+    if (item.includes('?')) {
+      fieldError(index, key, item, 'cannot be combined with other values');
+    }
+
+    const slash = item.indexOf('/');
+    if (slash !== -1) {
+      if (item.indexOf('/', slash + 1) !== -1) {
+        fieldError(index, key, item, 'has more than one step');
+      }
+
+      const base = item.slice(0, slash);
+      const step = item.slice(slash + 1);
+      const stepValue = cronToInteger(step);
+      if (!base || stepValue === null || stepValue < 1) {
+        fieldError(
+          index,
+          key,
+          item,
+          'has an invalid step, steps must be positive integers'
+        );
+      }
+
+      if (base === '*') return;
+      if (isSpecialValue(base, key)) {
+        fieldError(
+          index,
+          key,
+          item,
+          'cannot combine a step with a special value'
+        );
+      }
+
+      validateRange(base, index, key, item);
+      return;
+    }
+
+    if (isSpecialValue(item, key)) {
+      validateSpecialValue(item, index, key);
+      return;
+    }
+
+    validateRange(item, index, key, item);
+  }
+
+  function validateComponent(component, index, key) {
+    if (component === '*' || component === '?') return;
+    if (component.includes('?')) {
+      fieldError(index, key, component, 'cannot be combined with other values');
+    }
+
+    if (!component.includes(',')) {
+      validateItem(component, index, key);
+      return;
+    }
+
+    const items = component.split(',');
+    for (let i = 0; i < items.length; i++) {
+      validateItem(items[i], index, key);
+    }
+  }
+
+  function validateExpression(components) {
+    const validCount = hasSeconds
+      ? components.length >= 5 && components.length <= 7
+      : components.length >= 6 && components.length <= 7;
+    if (!validCount) {
+      countError(hasSeconds ? components.length : components.length - 1);
+    }
+
+    for (const field in FIELDS) {
+      const index = FIELDS[field][0];
+      if (components[index] !== undefined) {
+        validateComponent(components[index], index, field);
+      }
+    }
+  }
+
+  function validatePossible(schedule) {
+    for (let i = 0; i < schedule.schedules.length; i++) {
+      const sched = schedule.schedules[i];
+      if (!sched.D || !sched.M) continue;
+      if (sched.D.includes(0)) continue;
+
+      const days = sched.D;
+      const months = sched.M.map((month) => month || 12);
+      const februaryMax = sched.Y && !sched.Y.some(isLeapYear) ? 28 : 29;
+      let possible = false;
+      for (let j = 0; j < months.length && !possible; j++) {
+        const max =
+          months[j] === 2 ? februaryMax : later.DAYS_IN_MONTH[months[j] - 1];
+        for (let k = 0; k < days.length; k++) {
+          if (days[k] <= max) {
+            possible = true;
+            break;
+          }
+        }
+      }
+
+      if (!possible) {
+        impossibleError(days, months, sched.Y);
+      }
+    }
+  }
+
   function getValue(value, offset, max) {
-    return isNaN(value)
+    const number = cronToInteger(value);
+    return number === null
       ? NAMES[value] || null
-      : Math.min(Number(value) + (offset || 0), max || 9999);
+      : Math.min(number + (offset || 0), max || 9999);
   }
 
   function cloneSchedule(sched) {
@@ -1419,17 +1841,17 @@ later.parse.cron = function (expr, hasSeconds) {
       sched[name] = [];
     }
 
+    const values = sched[name];
+    const wasEmpty = values.length === 0;
     while (i <= max) {
-      if (!sched[name].includes(i)) {
-        sched[name].push(i);
+      if (wasEmpty || !values.includes(i)) {
+        values.push(i);
       }
 
       i += inc || 1;
     }
 
-    sched[name].sort(function (a, b) {
-      return a - b;
-    });
+    if (!wasEmpty && values.length > 1) values.sort(cronNumberSort);
   }
 
   function addHash(schedules, curSched, value, hash) {
@@ -1516,12 +1938,11 @@ later.parse.cron = function (expr, hasSeconds) {
     return isHash(a) && !isHash(b) ? 1 : a - b;
   }
 
-  function parseExpr(expr) {
+  function parseExpr(components) {
     const schedule = {
       schedules: [{}],
       exceptions: []
     };
-    const components = expr.replace(/(\s)+/g, ' ').split(' ');
     let field;
     let f;
     let component;
@@ -1530,11 +1951,15 @@ later.parse.cron = function (expr, hasSeconds) {
       f = FIELDS[field];
       component = components[f[0]];
       if (component && component !== '*' && component !== '?') {
-        items = component.split(',').sort(itemSorter);
-        var i;
-        const { length } = items;
-        for (i = 0; i < length; i++) {
-          parse(items[i], schedule, field, f[1], f[2], f[3]);
+        if (component.includes(',')) {
+          items = component.split(',').sort(itemSorter);
+          var i;
+          const { length } = items;
+          for (i = 0; i < length; i++) {
+            parse(items[i], schedule, field, f[1], f[2], f[3]);
+          }
+        } else {
+          parse(component, schedule, field, f[1], f[2], f[3]);
         }
       }
     }
@@ -1543,12 +1968,34 @@ later.parse.cron = function (expr, hasSeconds) {
   }
 
   function prepareExpr(expr) {
-    const prepared = expr.toUpperCase();
-    return REPLACEMENTS[prepared] || prepared;
+    let prepared = expr.toUpperCase();
+    if (
+      prepared.includes('\t') ||
+      prepared.includes('\n') ||
+      prepared.includes('\r') ||
+      prepared.includes('  ')
+    ) {
+      prepared = prepared.replace(/\s+/g, ' ');
+    }
+
+    prepared = prepared.trim();
+    if (prepared === '* * * * * *') {
+      return hasSeconds ? '0/1 * * * * *' : '0 ' + prepared;
+    }
+
+    if (REPLACEMENTS[prepared]) {
+      return '0 ' + REPLACEMENTS[prepared];
+    }
+
+    return hasSeconds ? prepared : '0 ' + prepared;
   }
 
   const e = prepareExpr(expr);
-  return parseExpr(hasSeconds ? e : '0 ' + e);
+  const components = e.split(' ');
+  validateExpression(components);
+  const schedule = parseExpr(components);
+  validatePossible(schedule);
+  return schedule;
 };
 
 later.parse.recur = function () {
